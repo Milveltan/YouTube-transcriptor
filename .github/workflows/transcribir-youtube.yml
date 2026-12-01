@@ -1,0 +1,89 @@
+
+name: Transcribir YouTube
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: Enlace del video de YouTube
+        required: true
+        type: string
+      idioma:
+        description: Idioma de los subtitulos
+        required: true
+        default: es
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  transcribir:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Instalar herramientas
+        run: pip install -U "yt-dlp[default]" webvtt-py
+
+      - name: Extraer subtitulos
+        env:
+          VIDEO_URL: ${{ inputs.url }}
+          IDIOMA: ${{ inputs.idioma }}
+        run: |
+          mkdir -p salida
+
+          yt-dlp \
+            --no-playlist \
+            --skip-download \
+            --write-subs \
+            --write-auto-subs \
+            --sub-langs "$IDIOMA,$IDIOMA-.*" \
+            --sub-format vtt \
+            --js-runtimes node \
+            -o 'salida/video.%(ext)s' \
+            -- "$VIDEO_URL"
+
+          python - <<'PY'
+          import glob
+          import re
+          import pathlib
+          import webvtt
+
+          files = sorted(glob.glob('salida/*.vtt'))
+
+          if not files:
+              raise SystemExit(
+                  'No se encontraron subtitulos.'
+              )
+
+          lines = []
+
+          for cue in webvtt.read(files[0]):
+              for line in cue.text.splitlines():
+                  line = re.sub(r'<[^>]+>', '', line).strip()
+                  if line and line not in lines[-3:]:
+                      lines.append(line)
+
+          pathlib.Path(
+              'salida/transcripcion.txt'
+          ).write_text(
+              '\n'.join(lines),
+              encoding='utf-8'
+          )
+          PY
+
+      - name: Descargar transcripcion
+        uses: actions/upload-artifact@v4
+        with:
+          name: transcripcion
+          path: salida/
+          if-no-files-found: error
